@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d1b1e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Mon Coran – apprendre et mémoriser</title>
+<link href="https://fonts.googleapis.com/css2?family=Amiri+Quran&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0d1b1e;--card:#14272b;--line:#24404a;--txt:#ecE8de;--mut:#93adaa;--or:#dcb45c;--ok:#6fcf97;--z:1}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:16px/1.55 system-ui,sans-serif;padding-bottom:calc(110px + env(safe-area-inset-bottom))}
+button,input{font:inherit;color:inherit}
+button{background:var(--card);border:1px solid var(--line);border-radius:12px;min-height:48px;padding:8px 14px;cursor:pointer}
+button.on{background:var(--or);border-color:var(--or);color:#171202;font-weight:600}
+header{position:sticky;top:0;z-index:5;background:var(--bg);padding:calc(10px + env(safe-area-inset-top)) 14px 10px;border-bottom:1px solid var(--line)}
+header.read{position:static}
+h1{margin:0 0 8px;font-size:1.25rem}
+main{padding:12px 14px;max-width:700px;margin:auto}
+input{width:100%;min-height:50px;border-radius:14px;border:1px solid var(--line);background:var(--card);padding:0 16px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.row>button{flex:1}
+.s{display:flex;width:100%;gap:12px;align-items:center;text-align:left;margin-bottom:8px;min-height:70px}
+.num{flex:none;width:34px;height:34px;display:grid;place-items:center;position:relative;font-size:.8rem;color:var(--or)}
+.num:before,.num:after{content:"";position:absolute;inset:3px;border:1px solid var(--or);opacity:.6}
+.num:after{transform:rotate(45deg)}
+.s .info{flex:1;min-width:0}
+.s small,.mut{color:var(--mut);font-size:.85rem}
+.bar{height:3px;background:var(--line);margin-top:4px;border-radius:2px}
+.bar i{display:block;height:100%;background:var(--ok)}
+.ar{font-family:"Amiri Quran","Amiri",serif;direction:rtl}
+.s .ar{font-size:1.4rem}
+.verse{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px;margin-bottom:12px;scroll-margin:240px 0 120px}
+.verse.cur{border-color:var(--or)}
+.verse.learned{border-left:4px solid var(--ok)}
+.verse .ar{font-size:calc(2rem*var(--z));line-height:2.2;text-align:right;margin:8px 0}
+.words{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.w{min-height:44px;padding:6px 10px;font-size:calc(1.05rem*var(--z));color:var(--or);background:transparent}
+.w.hl{background:var(--or);color:#171202}
+.fr{font-size:calc(1.05rem*var(--z));margin:10px 0}
+.hide{width:100%;border-style:dashed;color:var(--mut);margin:6px 0}
+.exp{border-top:1px solid var(--line);padding-top:10px;color:var(--mut);white-space:pre-wrap}
+#player{position:fixed;bottom:0;left:0;right:0;background:var(--card);border-top:1px solid var(--line);padding:10px 10px calc(10px + env(safe-area-inset-bottom));display:flex;gap:6px;justify-content:center;z-index:6}
+#player button{flex:1;max-width:110px;padding:6px;font-size:.9rem}
+#toast{position:fixed;left:14px;right:14px;bottom:calc(90px + env(safe-area-inset-bottom));background:#5a2a25;border-radius:14px;padding:12px;z-index:9;display:flex;gap:10px;align-items:center;justify-content:space-between}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header id="head"></header>
+<main id="main"></main>
+<div id="player" hidden></div>
+<div id="toast" hidden></div>
+<script>
+const API="https://api.quran.com/api/v4", $=id=>document.getElementById(id);
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{toast("Impossible d’enregistrer sur ce navigateur.")}};
+let learned=load("coran.learned",{});
+const pref=Object.assign({ar:true,ph:true,fr:true,zoom:1,loop:false,chain:false},load("coran.pref",{}));
+let chapters=[],chap=null,verses=[],cur=-1,mode=null,token=0,homeY=0,query="";
+const audio=new Audio();
+const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const clean=s=>String(s??"").replace(/<sup[^>]*>.*?<\/sup>/g,"").replace(/<[^>]+>/g,"");
+const norm=s=>String(s).normalize("NFD").toLowerCase().replace(/[\u0300-\u036f'’ \-]/g,"");
+const url=(u,base)=>!u?null:/^https?:/.test(u)?u:u.startsWith("//")?"https:"+u:base+u.replace(/^\//,"");
+async function get(u){
+  const c=new AbortController(),t=setTimeout(()=>c.abort(),20000);
+  try{const r=await fetch(u,{signal:c.signal});if(!r.ok)throw new Error(r.status);return await r.json()}
+  finally{clearTimeout(t)}
+}
+let toastTimer;
+function toast(msg,label,fn){
+  const t=$("toast");t.innerHTML=`<span>${esc(msg)}</span>`;t.hidden=false;
+  if(label){const b=document.createElement("button");b.textContent=label;b.onclick=()=>{t.hidden=true;fn()};t.append(b)}
+  clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.hidden=true,6000);
+}
+function fail(retry){
+  $("main").innerHTML=`<p><b>Impossible de charger les données.</b></p><p class="mut">Vérifie ta connexion internet. Dans l’aperçu de Claude, c’est normal : l’aperçu bloque l’accès aux sites externes. Mets ce fichier en ligne pour l’utiliser.</p><button id="retry">Réessayer</button>`;
+  $("retry").onclick=retry;
+}
+const count=id=>Object.keys(learned).filter(k=>k.startsWith(id+":")).length;
+
+/* Accueil */
+async function home(){
+  token++;stop();chap=null;$("player").hidden=true;$("head").className="";
+  $("head").innerHTML=`<h1>Mon Coran</h1><input id="q" type="search" placeholder="Nom, numéro ou traduction" value="${esc(query)}">`;
+  $("q").oninput=e=>{query=e.target.value;list()};
+  if(!chapters.length){
+    $("main").innerHTML="<p>Chargement des sourates…</p>";
+    try{chapters=(await get(API+"/chapters?language=fr")).chapters}catch{return fail(home)}
+    if(chap)return;
+  }
+  list();scrollTo(0,homeY);
+}
+function list(){
+  const q=norm(query);
+  const res=chapters.filter(c=>!q||(/^\d+$/.test(q)?String(c.id).startsWith(q):norm(c.name_simple+"|"+c.translated_name.name+"|"+c.name_arabic).includes(q)));
+  $("main").innerHTML=res.map(c=>{const n=count(c.id);return `<button class="s" data-s="${c.id}"><span class="num">${c.id}</span><span class="info"><b>${esc(c.name_simple)}</b><br><small>${esc(c.translated_name.name)}, ${c.verses_count} versets${n?`, ${n} appris`:""}</small><div class="bar"><i style="width:${100*n/c.verses_count}%"></i></div></span><span class="ar">${esc(c.name_arabic)}</span></button>`}).join("")||"<p>Aucune sourate trouvée. Essaie un numéro de 1 à 114.</p>";
+}
+
+/* Sourate */
+async function open(id){
+  const my=++token;stop();chap=chapters[id-1];verses=[];cur=-1;
+  $("player").hidden=true;header();scrollTo(0,0);
+  $("main").innerHTML="<p>Chargement des versets…</p>";
+  const q=p=>`${API}/verses/by_chapter/${id}?language=fr&words=true&translations=31&audio=6&fields=text_uthmani&word_fields=text_uthmani&per_page=50&page=${p}`;
+  try{
+    const first=await get(q(1)),total=first.pagination.total_pages;
+    const rest=await Promise.all(Array.from({length:total-1},(_,i)=>get(q(i+2))));
+    if(my!==token)return;
+    verses=[first,...rest].flatMap(d=>d.verses);
+  }catch{if(my===token)fail(()=>open(id));return}
+  render();player();
+}
+function header(){
+  const all=count(chap.id)===chap.verses_count;$("head").className="read";
+  $("head").innerHTML=`<div class="row"><button id="back" style="flex:none">‹ Sourates</button><div style="flex:1;text-align:right"><b>${chap.id}. ${esc(chap.name_simple)}</b> <span class="ar">${esc(chap.name_arabic)}</span></div></div>
+  <div class="row" style="margin-top:8px"><button id="all">▶ Lire toute la sourate</button><button id="surah" class="${all?"on":""}">${all?"✓ Maîtrisée":"Marquer maîtrisée"}</button></div>
+  <div class="row" style="margin-top:8px">${[["ar","Arabe"],["ph","Phonétique"],["fr","Français"]].map(([k,l])=>`<button data-t="${k}" class="${pref[k]?"on":""}" aria-pressed="${pref[k]}">${l}</button>`).join("")}<button data-z="-0.1" aria-label="Réduire le texte">A−</button><button data-z="0.1" aria-label="Agrandir le texte">A+</button></div>`;
+}
+const veil=(k,label,html)=>pref[k]?html:`<button class="hide">${label} : toucher pour révéler</button><div hidden>${html}</div>`;
+function render(){
+  document.documentElement.style.setProperty("--z",pref.zoom);
+  $("main").innerHTML=verses.map((v,i)=>{
+    const words=v.words.filter(w=>w.char_type_name==="word").map((w,j)=>`<button class="w" data-a="${esc(w.audio_url||"")}">${esc(w.transliteration?.text||"mot "+(j+1))}</button>`).join("");
+    return `<article class="verse ${learned[v.verse_key]?"learned":""}" data-i="${i}">
+    <div class="row"><span class="num">${v.verse_number}</span><button data-play>▶ Écouter</button><button data-learn class="${learned[v.verse_key]?"on":""}">${learned[v.verse_key]?"✓ Appris":"Appris ?"}</button><button data-exp>Explication</button></div>
+    ${veil("ar","Arabe",`<div class="ar" lang="ar">${esc(v.text_uthmani)}</div>`)}
+    ${veil("ph","Phonétique",`<div class="words">${words}</div>`)}
+    ${veil("fr","Français",`<div class="fr">${esc(clean(v.translations?.[0]?.text||"Traduction indisponible"))}</div>`)}
+    <div class="exp" hidden></div></article>`}).join("")+
+  `<p class="mut">Texte, phonétique et audio : Quran.com. Traduction : Muhammad Hamidullah, via Quran.com. Récitation : Al-Husary. Explication : Al-Mukhtasar, via QuranEnc.com.</p>`;
+  mark();
+}
+
+/* Audio */
+const card=i=>document.querySelector(`.verse[data-i="${i}"]`);
+function mark(){
+  document.querySelectorAll(".verse").forEach(e=>{const on=+e.dataset.i===cur,play=on&&mode==="verse"&&!audio.paused;e.classList.toggle("cur",on);e.querySelector("[data-play]").textContent=play?"❚❚ Pause":"▶ Écouter"});
+  if(chap&&verses.length)player();
+}
+function player(){
+  const p=$("player");p.hidden=false;
+  const playing=mode==="verse"&&!audio.paused;
+  p.innerHTML=`<button data-p="back" aria-label="Liste des sourates" style="flex:none;width:44px">‹</button><button data-p="prev" aria-label="Verset précédent">⏮</button><button data-p="toggle" class="on" aria-label="${playing?"Pause":"Lecture"}">${playing?"❚❚":"▶"}</button><button data-p="next" aria-label="Verset suivant">⏭</button><button data-p="loop" class="${pref.loop?"on":""}">Boucle</button><button data-p="chain" class="${pref.chain?"on":""}">Suite</button>`;
+}
+function start(src,onFail){
+  audio.onerror=onFail;audio.src=src;
+  audio.play().catch(e=>{if(e.name!=="AbortError")onFail()});
+}
+function playVerse(i){
+  if(i<0||i>=verses.length)return;
+  cur=i;mode="verse";
+  const err=()=>{toast("Audio du verset indisponible.","Réessayer",()=>playVerse(i));mark()};
+  const src=url(verses[i].audio?.url,"https://verses.quran.com/");
+  if(!src)return err();
+  start(src,err);card(i).scrollIntoView({behavior:"smooth",block:"nearest"});mark();
+}
+function toggle(i){
+  if(i===cur&&mode==="verse"&&!audio.ended&&!audio.error){audio.paused?audio.play():audio.pause()}else playVerse(i);
+}
+function playWord(btn){
+  const i=+btn.closest(".verse").dataset.i;
+  const err=()=>toast("Audio de ce mot indisponible.","Écouter le verset",()=>playVerse(i));
+  document.querySelectorAll(".w.hl").forEach(e=>e.classList.remove("hl"));
+  btn.classList.add("hl");setTimeout(()=>btn.classList.remove("hl"),1200);
+  const src=url(btn.dataset.a,"https://audio.qurancdn.com/");
+  audio.pause();mode="word";cur=i;
+  if(src)start(src,err);else err();
+  mark();
+}
+function stop(){audio.onerror=null;audio.pause();mode=null;$("toast").hidden=true}
+audio.onplay=audio.onpause=()=>mark();
+audio.onended=()=>{
+  if(mode!=="verse")return;
+  if(pref.loop)playVerse(cur);
+  else if(pref.chain&&cur<verses.length-1)playVerse(cur+1);
+  else mark();
+};
+
+/* Explication */
+const tafsir={};
+async function explain(art){
+  const box=art.querySelector(".exp"),v=verses[+art.dataset.i],id=chap.id;
+  if(!box.hidden){box.hidden=true;return}
+  box.hidden=false;box.textContent="Chargement…";
+  try{
+    tafsir[id]??=(await get(`https://quranenc.com/api/v1/translation/sura/french_mokhtasar/${id}`)).result;
+    const r=tafsir[id].find(x=>+x.aya===v.verse_number);
+    box.textContent=r?clean(r.translation)+"\n\nSource : Al-Mukhtasar (QuranEnc.com)":"Pas d’explication pour ce verset.";
+  }catch{box.textContent="Explication indisponible. Touche « Explication » deux fois pour réessayer."}
+}
+
+/* Touches */
+document.addEventListener("click",e=>{
+  const b=e.target.closest("button"),art=e.target.closest(".verse");
+  if(b){
+    const d=b.dataset;
+    if(d.s){homeY=scrollY;open(+d.s);return}
+    if(b.id==="back")return home();
+    if(b.id==="all"){if(verses.length){pref.chain=true;pref.loop=false;save("coran.pref",pref);playVerse(0)}return}
+    if(b.id==="surah"){
+      const all=count(chap.id)===chap.verses_count;
+      for(let n=1;n<=chap.verses_count;n++){const k=chap.id+":"+n;all?delete learned[k]:learned[k]=1}
+      save("coran.learned",learned);header();if(verses.length)render();return;
+    }
+    if(d.t||d.z){
+      if(d.t)pref[d.t]=!pref[d.t];else pref.zoom=Math.min(1.6,Math.max(.8,+(pref.zoom+ +d.z).toFixed(1)));
+      save("coran.pref",pref);header();if(verses.length)render();return;
+    }
+    if(d.p){
+      if(d.p==="back")return home();
+      if(d.p==="loop"||d.p==="chain"){pref[d.p]=!pref[d.p];save("coran.pref",pref);player()}
+      else if(d.p==="toggle")toggle(Math.max(cur,0));
+      else playVerse(cur<0?0:cur+(d.p==="next"?1:-1));
+      return;
+    }
+    if(!art)return;
+    const i=+art.dataset.i,k=verses[i].verse_key;
+    if(b.classList.contains("hide")){b.nextElementSibling.hidden=false;b.remove()}
+    else if(b.classList.contains("w"))playWord(b);
+    else if("play" in d)toggle(i);
+    else if("exp" in d)explain(art);
+    else if("learn" in d){
+      learned[k]?delete learned[k]:learned[k]=1;save("coran.learned",learned);
+      const on=!!learned[k];b.classList.toggle("on",on);b.textContent=on?"✓ Appris":"Appris ?";art.classList.toggle("learned",on);header();
+    }
+  }else if(art&&!e.target.closest(".exp"))toggle(+art.dataset.i);
+});
+home();
+</script>
+</body>
+</html>
